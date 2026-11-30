@@ -64,12 +64,60 @@ if [ ! -f "$ROOT/${STARTUP:-config/startup.conf}" ]; then
 	exit 1
 fi
 
+# Buildroot refuses a PATH or LD_LIBRARY_PATH that contains "." or an empty
+# entry (leading, trailing, or doubled colons). Those mean the current
+# directory. Drop only those entries and keep any real directories.
+strip_cwd_entries() {
+	local value=$1 part rest out=
+	rest="${value}:"
+	while [ -n "$rest" ]; do
+		part=${rest%%:*}
+		rest=${rest#*:}
+		case "$part" in
+		""|.) ;;
+		*)
+			if [ -z "$out" ]; then
+				out=$part
+			else
+				out=$out:$part
+			fi
+			;;
+		esac
+	done
+	printf '%s' "$out"
+}
+
+sanitize_cwd_path() {
+	local name=$1 old new
+	if [ -z "${!name+x}" ]; then
+		return 0
+	fi
+	old=${!name}
+	new=$(strip_cwd_entries "$old")
+	if [ "$new" = "$old" ]; then
+		return 0
+	fi
+	if [ -z "$new" ]; then
+		unset "$name"
+	else
+		export "$name=$new"
+	fi
+	if [ "$name" = "LD_LIBRARY_PATH" ]; then
+		echo "build-iso.sh: removed current-directory entries from LD_LIBRARY_PATH so Buildroot can run."
+	fi
+}
+
+sanitize_cwd_path LD_LIBRARY_PATH
+sanitize_cwd_path LIBRARY_PATH
+sanitize_cwd_path CPATH
+sanitize_cwd_path PATH
+
 mkdir -p "$DL" "$ROOT/dist" "$OUT"
 
 if [ ! -d "$SRC" ]; then
 	if [ ! -f "$TARBALL" ]; then
 		echo "build-iso.sh: downloading Buildroot ${BUILDROOT_VERSION}"
-		curl -fL --retry 3 -o "$TARBALL.partial" "$BUILDROOT_URL"
+		wget -t 3 -O "$TARBALL.partial" "$BUILDROOT_URL"
 		mv "$TARBALL.partial" "$TARBALL"
 	fi
 	echo "build-iso.sh: checking Buildroot tarball"

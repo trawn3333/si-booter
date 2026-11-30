@@ -19,7 +19,7 @@ cd si-booter
 ./run-qemu.sh
 ```
 
-`qemu-system-x86` is only for the test boot. `./build-iso.sh` does not need it. The script checks for the build tools and prints this install line if something is missing. It does not install packages for you.
+`qemu-system-x86` is only for the test boot. `./build-iso.sh` does not need it. The script checks for the build tools and prints this install line if something is missing. It does not install packages for you. Buildroot rejects an `LD_LIBRARY_PATH` that includes the current directory. The script removes those entries (a `.` or an empty colon field) and leaves any other directories in place, then prints a one-line note when it did so.
 
 The ISO is written to `dist/si-booter.iso`. That directory is not part of the git checkout. The first build downloads the toolchain and kernel sources and compiles them. On the 4-core machine used to check this tree, that first build took about 30 minutes. A later build that only changes the config or a program is much shorter.
 
