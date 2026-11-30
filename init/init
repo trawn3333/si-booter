@@ -92,18 +92,23 @@ for path in /sys/class/net/*; do
 		ipaddr=unknown
 		mask=unknown
 		gw=none
+		nameservers=none
 		if [ -f "/run/si-booter/$name" ]; then
 			# shellcheck disable=SC1090
 			. "/run/si-booter/$name"
 			ipaddr=${ip:-unknown}
 			mask=${mask:-unknown}
 			gw=${router:-none}
+			if [ -n "${dns:-}" ]; then
+				nameservers=$dns
+			fi
 		fi
 		echo "si-booter: DHCP ok"
 		echo "  iface: $name"
 		echo "  ip: $ipaddr"
 		echo "  mask: $mask"
 		echo "  router: $gw"
+		echo "  dns: $nameservers"
 		echo "  mac: $mac"
 		echo "  driver: $driver"
 		echo "  pci: $pci $pci_ids"

@@ -20,8 +20,47 @@ bound|renew)
 		route del default >/dev/null 2>&1 || true
 		route add default gw "$gw" dev "$interface"
 	fi
-	mkdir -p /run/si-booter
-	printf 'ip=%s\nmask=%s\nrouter=%s\n' "$ip" "${subnet:-}" "$gw" \
-		> "/run/si-booter/$interface"
+	mkdir -p /run/si-booter /etc
+	{
+		printf 'ip=%s\n' "$ip"
+		printf 'mask=%s\n' "${subnet:-}"
+		printf 'router=%s\n' "$gw"
+		printf "domain='%s'\n" "${domain:-}"
+		# Quoted so a space-separated list still sources as one value.
+		# This is the DHCP list, not the nameserver forced to the front.
+		printf "dns='%s'\n" "${dns:-}"
+	} > "/run/si-booter/$interface"
+
+	# 8.8.8.8 unless config/si-booter.conf set DNS to something else.
+	DNS=8.8.8.8
+	if [ -f /etc/si-booter/network.conf ]; then
+		# shellcheck disable=SC1091
+		. /etc/si-booter/network.conf
+	fi
+	: "${DNS:=8.8.8.8}"
+	preferred=""
+	{
+		if [ -n "${domain:-}" ]; then
+			echo "search $domain"
+		fi
+		if [ -n "$DNS" ]; then
+			# shellcheck disable=SC2086
+			set -- $DNS
+			for ns do
+				echo "nameserver $ns"
+				preferred="$preferred $ns "
+			done
+		fi
+		if [ -n "${dns:-}" ]; then
+			# shellcheck disable=SC2086
+			set -- $dns
+			for ns do
+				case "$preferred" in
+				*" $ns "*) ;;
+				*) echo "nameserver $ns" ;;
+				esac
+			done
+		fi
+	} > /etc/resolv.conf
 	;;
 esac

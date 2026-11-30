@@ -122,7 +122,9 @@ sanitize_cwd_path LIBRARY_PATH
 sanitize_cwd_path CPATH
 
 # SHELL is the login shell in the environment. The config file owns that name.
+# DNS may also be set in the environment; the config file owns it too.
 unset SHELL
+unset DNS
 # shellcheck disable=SC1091
 . "$ROOT/config/si-booter.conf"
 : "${HOSTNAME:=si-booter}"
@@ -130,6 +132,7 @@ unset SHELL
 : "${DHCP_TIMEOUT:=3}"
 : "${STARTUP:=config/startup.conf}"
 : "${SHELL:=yes}"
+: "${DNS:=8.8.8.8}"
 case "$SHELL" in
 yes|no) ;;
 *)
@@ -213,6 +216,7 @@ cat > "$ROOTFS/etc/si-booter/network.conf" <<EOF
 DHCP_RETRIES=$DHCP_RETRIES
 DHCP_TIMEOUT=$DHCP_TIMEOUT
 SHELL=$SHELL
+DNS='$DNS'
 EOF
 
 # Ethernet drivers to load, plus whatever they depend on.

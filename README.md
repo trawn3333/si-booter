@@ -79,7 +79,17 @@ qemu-system-x86_64 \
   -serial mon:stdio
 ```
 
-The serial port is the console. Ctrl-C goes to the guest program, not to QEMU. Quit QEMU with Ctrl-A, then x (QEMU's own help shows `ctrl-a x`). Ctrl-A then h prints the other multiplex keys. User-mode networking should offer `10.0.2.15/24` via `10.0.2.2`.
+The serial port is the console. Ctrl-C goes to the guest program, not to QEMU. Quit QEMU with Ctrl-A, then x (QEMU's own help shows `ctrl-a x`). Ctrl-A then h prints the other multiplex keys. User-mode networking should offer `10.0.2.15/24` via `10.0.2.2`. Its DHCP reply also includes a DNS server (usually `10.0.2.3`). `/etc/resolv.conf` lists `8.8.8.8` first, then any DNS servers from the lease, skipping a second copy of `8.8.8.8`. Change the first server with `DNS=` in `config/si-booter.conf`. The default is already `8.8.8.8`. The `DHCP ok` line still prints the servers the lease itself provided.
+
+QEMU's user network often drops ICMP, so `ping` can fail even when the guest can resolve names and open TCP connections. From the shell, check it this way:
+
+```sh
+cat /etc/resolv.conf
+nslookup example.com
+wget -O- http://example.com/
+```
+
+`nslookup` and `wget` are applets of the static BusyBox already in the image. BusyBox `wget` speaks HTTP, not HTTPS. `http://example.com/` answers in plain HTTP.
 
 ## License
 
