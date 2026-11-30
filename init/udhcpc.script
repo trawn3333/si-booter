@@ -1,5 +1,5 @@
 #!/bin/sh
-# BusyBox udhcpc hook. Applies the lease; S40si-booter prints the result.
+# BusyBox udhcpc hook. Applies the lease. /init prints the result.
 case "$1" in
 deconfig)
 	ip addr flush dev "$interface" 2>/dev/null || true

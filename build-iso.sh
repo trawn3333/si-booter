@@ -1,22 +1,12 @@
 #!/bin/bash
-# Build dist/si-booter.iso from the config in this repo.
+# Build dist/si-booter.iso from the running machine's kernel and a static BusyBox.
 # Edit config/si-booter.conf and config/startup.conf, then run this script.
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$ROOT"
 
-BUILDROOT_VERSION=2025.02.20
-BUILDROOT_SHA256=44904ee44ac6750e06135454ed5cbcb8ea9354e6d5b7e2b2668581bd8b6ba1b6
-BUILDROOT_URL="https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.gz"
-
-SRC="$ROOT/build/buildroot-${BUILDROOT_VERSION}"
-OUT="$ROOT/build/output"
-DL="$ROOT/build/dl"
-TARBALL="$DL/buildroot-${BUILDROOT_VERSION}.tar.gz"
-ISO="$ROOT/dist/si-booter.iso"
-
-APT_LINE="sudo apt install build-essential bash patch gzip bzip2 perl tar cpio unzip rsync file bc wget python3 flex bison libssl-dev libelf-dev"
+APT_LINE="sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file"
 
 missing=()
 need() {
@@ -25,31 +15,57 @@ need() {
 	fi
 }
 
-for cmd in gcc g++ make bash patch gzip bzip2 perl tar cpio unzip rsync file bc wget python3 flex bison install find sed awk; do
+for cmd in gcc cpio gzip depmod modinfo xorriso zstd file install find sed awk; do
 	need "$cmd"
 done
 
-dev_missing=()
-if ! printf '#include <libelf.h>\n' | gcc -E - >/dev/null 2>&1; then
-	dev_missing+=("libelf-dev (header libelf.h)")
-fi
-if ! printf '#include <openssl/ssl.h>\n' | gcc -E - >/dev/null 2>&1; then
-	dev_missing+=("libssl-dev (header openssl/ssl.h)")
-fi
-
-if [ "${#missing[@]}" -ne 0 ] || [ "${#dev_missing[@]}" -ne 0 ]; then
+if [ "${#missing[@]}" -ne 0 ]; then
 	echo "build-iso.sh: required host tools are missing." >&2
-	if [ "${#missing[@]}" -ne 0 ]; then
-		echo "  commands:" >&2
-		printf '    %s\n' "${missing[@]}" >&2
-	fi
-	if [ "${#dev_missing[@]}" -ne 0 ]; then
-		echo "  development files:" >&2
-		printf '    %s\n' "${dev_missing[@]}" >&2
-	fi
+	echo "  commands:" >&2
+	printf '    %s\n' "${missing[@]}" >&2
 	echo >&2
 	echo "On Pop!_OS, install them with:" >&2
 	echo "  $APT_LINE" >&2
+	exit 1
+fi
+
+if [ ! -x /bin/busybox ]; then
+	echo "build-iso.sh: /bin/busybox is missing." >&2
+	echo "On Pop!_OS: sudo apt install busybox-static" >&2
+	exit 1
+fi
+if ! file /bin/busybox | grep -q 'statically linked'; then
+	echo "build-iso.sh: /bin/busybox is not a static binary." >&2
+	echo "Install the static package, not the dynamic one:" >&2
+	echo "  sudo apt install busybox-static" >&2
+	exit 1
+fi
+for applet in sh udhcpc modprobe ip ifconfig route mount cat; do
+	if ! /bin/busybox --list | grep -qx "$applet"; then
+		echo "build-iso.sh: this BusyBox is missing the '$applet' applet." >&2
+		echo "Install busybox-static from the distro packages." >&2
+		exit 1
+	fi
+done
+
+ISOLINUX_BIN=""
+for cand in /usr/lib/ISOLINUX/isolinux.bin /usr/lib/isolinux/isolinux.bin; do
+	if [ -f "$cand" ]; then
+		ISOLINUX_BIN=$cand
+		break
+	fi
+done
+LDLINUX=""
+for cand in /usr/lib/syslinux/modules/bios/ldlinux.c32 /usr/lib/syslinux/ldlinux.c32; do
+	if [ -f "$cand" ]; then
+		LDLINUX=$cand
+		break
+	fi
+done
+if [ -z "$ISOLINUX_BIN" ] || [ -z "$LDLINUX" ]; then
+	echo "build-iso.sh: isolinux files are missing." >&2
+	echo "  looked for isolinux.bin and ldlinux.c32" >&2
+	echo "On Pop!_OS: sudo apt install isolinux syslinux-common" >&2
 	exit 1
 fi
 
@@ -57,16 +73,10 @@ if [ ! -f "$ROOT/config/si-booter.conf" ]; then
 	echo "build-iso.sh: missing $ROOT/config/si-booter.conf" >&2
 	exit 1
 fi
-# shellcheck disable=SC1091
-. "$ROOT/config/si-booter.conf"
-if [ ! -f "$ROOT/${STARTUP:-config/startup.conf}" ]; then
-	echo "build-iso.sh: startup list not found: $ROOT/${STARTUP:-config/startup.conf}" >&2
-	exit 1
-fi
 
-# Buildroot refuses a PATH or LD_LIBRARY_PATH that contains "." or an empty
-# entry (leading, trailing, or doubled colons). Those mean the current
-# directory. Drop only those entries and keep any real directories.
+# Drop "." and empty colon fields (those mean the current directory) from a
+# few path variables. Real directories are kept. Buildroot used to reject
+# this; gcc can still be pointed at the wrong libraries by it.
 strip_cwd_entries() {
 	local value=$1 part rest out=
 	rest="${value}:"
@@ -103,53 +113,294 @@ sanitize_cwd_path() {
 		export "$name=$new"
 	fi
 	if [ "$name" = "LD_LIBRARY_PATH" ]; then
-		echo "build-iso.sh: removed current-directory entries from LD_LIBRARY_PATH so Buildroot can run."
+		echo "build-iso.sh: removed current-directory entries from LD_LIBRARY_PATH."
 	fi
 }
 
 sanitize_cwd_path LD_LIBRARY_PATH
 sanitize_cwd_path LIBRARY_PATH
 sanitize_cwd_path CPATH
-sanitize_cwd_path PATH
 
-mkdir -p "$DL" "$ROOT/dist" "$OUT"
-
-if [ ! -d "$SRC" ]; then
-	if [ ! -f "$TARBALL" ]; then
-		echo "build-iso.sh: downloading Buildroot ${BUILDROOT_VERSION}"
-		wget -t 3 -O "$TARBALL.partial" "$BUILDROOT_URL"
-		mv "$TARBALL.partial" "$TARBALL"
-	fi
-	echo "build-iso.sh: checking Buildroot tarball"
-	echo "${BUILDROOT_SHA256}  ${TARBALL}" | sha256sum -c -
-	echo "build-iso.sh: extracting Buildroot"
-	tar -C "$ROOT/build" -xzf "$TARBALL"
-fi
-
-jobs=$(nproc)
-echo "build-iso.sh: configuring (Buildroot ${BUILDROOT_VERSION}, ${jobs} jobs)"
-make -C "$SRC" O="$OUT" BR2_EXTERNAL="$ROOT/br2-external" si_booter_defconfig
-
-echo "build-iso.sh: building the ISO. The first build downloads and compiles the toolchain and kernel."
-echo "build-iso.sh: on a 4-core machine that is often 20 to 45 minutes. Later builds are shorter."
-start=$SECONDS
-set +e
-make -C "$SRC" O="$OUT" BR2_EXTERNAL="$ROOT/br2-external" -j"$jobs"
-rc=$?
-set -e
-if [ "$rc" -ne 0 ]; then
-	echo "build-iso.sh: build failed (make exit ${rc})." >&2
-	echo "The Buildroot tree is $SRC and the output is $OUT." >&2
-	exit "$rc"
-fi
-
-img="$OUT/images/rootfs.iso9660"
-if [ ! -f "$img" ]; then
-	echo "build-iso.sh: build finished but $img is missing." >&2
+# shellcheck disable=SC1091
+. "$ROOT/config/si-booter.conf"
+: "${HOSTNAME:=si-booter}"
+: "${DHCP_RETRIES:=6}"
+: "${DHCP_TIMEOUT:=3}"
+: "${STARTUP:=config/startup.conf}"
+if [ ! -f "$ROOT/$STARTUP" ]; then
+	echo "build-iso.sh: startup list not found: $ROOT/$STARTUP" >&2
 	exit 1
 fi
-cp -f "$img" "$ISO"
+
+kver=$(uname -r)
+vmlinuz="/boot/vmlinuz-${kver}"
+moddir="/lib/modules/${kver}"
+
+if [ ! -f "$vmlinuz" ] || [ ! -d "$moddir" ]; then
+	echo "build-iso.sh: the running kernel (${kver}) is not usable for this image." >&2
+	if [ ! -f "$vmlinuz" ]; then
+		echo "  missing kernel image: $vmlinuz" >&2
+	fi
+	if [ ! -d "$moddir" ]; then
+		echo "  missing modules:      $moddir" >&2
+	fi
+	echo "The ISO boots this machine's kernel. It is not compiled here." >&2
+	echo "On Pop!_OS, install the image and modules that match the running kernel:" >&2
+	echo "  sudo apt install linux-image-${kver} linux-modules-${kver} linux-modules-extra-${kver}" >&2
+	echo "If those packages do not exist, install a generic kernel and reboot into it:" >&2
+	echo "  sudo apt install linux-image-generic" >&2
+	exit 1
+fi
+
+require_driver() {
+	local name=$1
+	if modinfo -k "$kver" "$name" >/dev/null 2>&1; then
+		return 0
+	fi
+	if [ -f "$moddir/modules.builtin" ] && grep -q "/${name}.ko" "$moddir/modules.builtin"; then
+		return 0
+	fi
+	echo "build-iso.sh: kernel ${kver} has no '${name}' driver (not a module and not built in)." >&2
+	echo "That driver is required so the ISO can use common ethernet cards, including the Intel I211 (igb)." >&2
+	echo "On Pop!_OS: sudo apt install linux-modules-${kver} linux-modules-extra-${kver}" >&2
+	exit 1
+}
+
+for driver in igb e1000 e1000e virtio_net; do
+	require_driver "$driver"
+done
+
+WORK="$ROOT/build/iso-work"
+rm -rf "$WORK"
+ROOTFS="$WORK/rootfs"
+ISO_ROOT="$WORK/iso"
+mkdir -p "$ROOTFS/bin" "$ROOTFS/sbin" "$ROOTFS/usr/bin" "$ROOTFS/dev" \
+	"$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/etc/si-booter" \
+	"$ROOTFS/opt/prebuilt/bin" "$ROOTFS/opt/prebuilt/lib" \
+	"$ISO_ROOT/isolinux" "$ISO_ROOT/boot" "$ROOT/dist"
+
+install -m 0755 /bin/busybox "$ROOTFS/bin/busybox"
+while IFS= read -r applet; do
+	# `busybox --list` includes "busybox". Linking that name onto itself
+	# makes every applet a symlink loop (errno 40, ELOOP).
+	[ "$applet" = "busybox" ] && continue
+	ln -sf busybox "$ROOTFS/bin/$applet"
+done < <(/bin/busybox --list)
+ln -sf ../bin/busybox "$ROOTFS/sbin/modprobe"
+ln -sf ../bin/busybox "$ROOTFS/sbin/udhcpc"
+
+# Fallback device nodes. init mounts devtmpfs over /dev. Unprivileged
+# builds cannot always mknod; the kernel still opens the console.
+mknod -m 600 "$ROOTFS/dev/console" c 5 1 2>/dev/null || true
+mknod -m 666 "$ROOTFS/dev/null" c 1 3 2>/dev/null || true
+mknod -m 666 "$ROOTFS/dev/tty" c 5 0 2>/dev/null || true
+
+install -m 0755 "$ROOT/init/init" "$ROOTFS/init"
+install -m 0755 "$ROOT/init/udhcpc.script" "$ROOTFS/etc/si-booter/udhcpc.script"
+cp "$ROOT/$STARTUP" "$ROOTFS/etc/si-booter/startup"
+printf '%s\n' "$HOSTNAME" > "$ROOTFS/etc/hostname"
+cat > "$ROOTFS/etc/si-booter/network.conf" <<EOF
+DHCP_RETRIES=$DHCP_RETRIES
+DHCP_TIMEOUT=$DHCP_TIMEOUT
+EOF
+
+# Ethernet drivers to load, plus whatever they depend on.
+# virtio_pci/virtio_ring are the transport for QEMU virtio-net-pci when they
+# are not already built into the kernel.
+SEED_MODULES=(igb e1000 e1000e virtio_net virtio_pci virtio_ring)
+declare -A SEEN=()
+MODULE_NAMES=()
+
+add_module() {
+	local name=$1 dep
+	[ -n "$name" ] || return 0
+	if [ -n "${SEEN[$name]+x}" ]; then
+		return 0
+	fi
+	SEEN[$name]=1
+	if ! modinfo -k "$kver" "$name" >/dev/null 2>&1; then
+		return 0
+	fi
+	local depends
+	depends=$(modinfo -k "$kver" -F depends "$name" 2>/dev/null || true)
+	depends=${depends//,/ }
+	for dep in $depends; do
+		add_module "$dep"
+	done
+	MODULE_NAMES+=("$name")
+}
+
+for name in "${SEED_MODULES[@]}"; do
+	add_module "$name"
+done
+
+install_ko() {
+	local name=$1 ko dest rel
+	ko=$(modinfo -k "$kver" -n "$name" 2>/dev/null || true)
+	case "$ko" in
+	""|"(builtin)") return 0 ;;
+	esac
+	if [ ! -f "$ko" ]; then
+		echo "build-iso.sh: module '$name' was listed but '$ko' is missing." >&2
+		exit 1
+	fi
+	rel=${ko#"/lib/modules/${kver}/"}
+	rel=${rel%.zst}
+	rel=${rel%.xz}
+	rel=${rel%.gz}
+	dest="$ROOTFS/lib/modules/${kver}/${rel}"
+	mkdir -p "$(dirname "$dest")"
+	case "$ko" in
+	*.ko.zst) zstd -d -q -f -o "$dest" "$ko" ;;
+	*.ko.xz)
+		if ! command -v xz >/dev/null 2>&1; then
+			echo "build-iso.sh: module '$ko' is xz-compressed and xz is not installed." >&2
+			echo "On Pop!_OS: sudo apt install xz-utils" >&2
+			exit 1
+		fi
+		xz -dc "$ko" > "$dest"
+		;;
+	*.ko.gz) gzip -dc "$ko" > "$dest" ;;
+	*.ko) cp -a "$ko" "$dest" ;;
+	*)
+		echo "build-iso.sh: do not know how to unpack module '$ko'." >&2
+		exit 1
+		;;
+	esac
+	# Firmware named by the module, if this machine has it.
+	local fw
+	while IFS= read -r fw; do
+		[ -n "$fw" ] || continue
+		if [ -f "/lib/firmware/$fw" ]; then
+			mkdir -p "$ROOTFS/lib/firmware/$(dirname "$fw")"
+			cp -a "/lib/firmware/$fw" "$ROOTFS/lib/firmware/$fw"
+		fi
+	done < <(modinfo -k "$kver" -F firmware "$name" 2>/dev/null || true)
+}
+
+for name in "${MODULE_NAMES[@]}"; do
+	install_ko "$name"
+done
+
+mkdir -p "$ROOTFS/lib/modules/${kver}"
+for meta in modules.builtin modules.builtin.modinfo modules.order; do
+	if [ -f "$moddir/$meta" ]; then
+		cp -a "$moddir/$meta" "$ROOTFS/lib/modules/${kver}/$meta"
+	fi
+done
+
+if find "$ROOTFS/lib/modules/${kver}" -name '*.ko' -print -quit | grep -q .; then
+	depmod -b "$ROOTFS" "$kver"
+fi
+
+{
+	for name in "${SEED_MODULES[@]}"; do
+		printf '%s\n' "$name"
+	done
+} > "$ROOTFS/etc/si-booter/modules"
+
+if [ -f "$ROOT/user/src/hello-si/hello-si.c" ]; then
+	if ! gcc -static -O2 -Wall -o "$ROOTFS/usr/bin/hello-si" "$ROOT/user/src/hello-si/hello-si.c"; then
+		echo "build-iso.sh: failed to static-link user/src/hello-si/hello-si.c" >&2
+		echo "The image has a static BusyBox and no dynamic libc of its own." >&2
+		echo "On Pop!_OS the static C library is in libc6-dev: sudo apt install libc6-dev" >&2
+		exit 1
+	fi
+	chmod 755 "$ROOTFS/usr/bin/hello-si"
+fi
+
+if [ -f "$ROOT/user/prebuilt/hello-prebuilt.c" ]; then
+	if ! gcc -static -O2 -Wall -o "$ROOTFS/opt/prebuilt/hello-prebuilt" "$ROOT/user/prebuilt/hello-prebuilt.c"; then
+		echo "build-iso.sh: failed to static-link user/prebuilt/hello-prebuilt.c" >&2
+		echo "On Pop!_OS: sudo apt install libc6-dev" >&2
+		exit 1
+	fi
+	chmod 755 "$ROOTFS/opt/prebuilt/hello-prebuilt"
+fi
+
+if [ -d "$ROOT/user/prebuilt/bin" ]; then
+	find "$ROOT/user/prebuilt/bin" -mindepth 1 -maxdepth 1 ! -name '.gitkeep' \
+		-exec cp -a {} "$ROOTFS/opt/prebuilt/bin/" \;
+fi
+if [ -d "$ROOT/user/prebuilt/lib" ]; then
+	find "$ROOT/user/prebuilt/lib" -mindepth 1 -maxdepth 1 ! -name '.gitkeep' \
+		-exec cp -a {} "$ROOTFS/opt/prebuilt/lib/" \;
+fi
+# A dropped-in file of the same name replaces the example built above.
+if [ -f "$ROOT/user/prebuilt/bin/hello-prebuilt" ]; then
+	cp -a "$ROOT/user/prebuilt/bin/hello-prebuilt" "$ROOTFS/opt/prebuilt/hello-prebuilt"
+	chmod 755 "$ROOTFS/opt/prebuilt/hello-prebuilt"
+fi
+
+cat > "$ROOTFS/opt/prebuilt/run-with-libs" <<'EOF'
+#!/bin/sh
+# Run a dynamic binary with libraries shipped in /opt/prebuilt/lib.
+if [ "$#" -lt 1 ]; then
+	echo "usage: run-with-libs PROGRAM [args...]" >&2
+	exit 1
+fi
+prog=$1
+shift
+lib=/opt/prebuilt/lib
+if [ -x "$lib/ld-linux-x86-64.so.2" ]; then
+	exec "$lib/ld-linux-x86-64.so.2" --library-path "$lib" "$prog" "$@"
+fi
+LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$prog" "$@"
+EOF
+chmod 755 "$ROOTFS/opt/prebuilt/run-with-libs"
+
+echo "build-iso.sh: packing initramfs (kernel ${kver})"
+start=$SECONDS
+initrd="$WORK/initrd.gz"
+(
+	cd "$ROOTFS"
+	find . -print0 | cpio --null -o -H newc
+) | gzip -9 > "$initrd"
+
+kernel_dest="$ISO_ROOT/boot/vmlinuz"
+if [ -r "$vmlinuz" ]; then
+	cp -L "$vmlinuz" "$kernel_dest"
+else
+	if sudo -n cp -L "$vmlinuz" "$kernel_dest" 2>/dev/null && \
+		sudo -n chown "$(id -u):$(id -g)" "$kernel_dest" && \
+		sudo -n chmod a+r "$kernel_dest"; then
+		echo "build-iso.sh: copied the kernel image with sudo because ${vmlinuz} is not readable by this user."
+	else
+		echo "build-iso.sh: cannot read ${vmlinuz}." >&2
+		echo "The kernel image is installed but this user cannot read it." >&2
+		echo "Make it readable, then rerun ./build-iso.sh:" >&2
+		echo "  sudo chmod a+r ${vmlinuz}" >&2
+		exit 1
+	fi
+fi
+cp "$initrd" "$ISO_ROOT/boot/initrd.gz"
+cp "$ISOLINUX_BIN" "$ISO_ROOT/isolinux/isolinux.bin"
+cp "$LDLINUX" "$ISO_ROOT/isolinux/ldlinux.c32"
+chmod u+w "$ISO_ROOT/isolinux/isolinux.bin"
+cat > "$ISO_ROOT/isolinux/isolinux.cfg" <<'EOF'
+serial 0 115200
+default si-booter
+timeout 10
+label si-booter
+	kernel /boot/vmlinuz
+	initrd /boot/initrd.gz
+	append console=tty0 console=ttyS0,115200
+EOF
+
+ISO="$ROOT/dist/si-booter.iso"
+xorriso -as mkisofs \
+	-o "$ISO" \
+	-b isolinux/isolinux.bin \
+	-c isolinux/boot.cat \
+	-no-emul-boot \
+	-boot-load-size 4 \
+	-boot-info-table \
+	"$ISO_ROOT" >/dev/null 2>&1
+
 elapsed=$((SECONDS - start))
-echo "build-iso.sh: wrote $ISO (${elapsed}s this run)"
+echo "build-iso.sh: wrote $ISO (kernel ${kver}, ${elapsed}s to pack the image)"
+echo "This ISO boots the kernel from this machine. Another machine needs that kernel to include igb, e1000, e1000e, and virtio_net."
 echo "Test it with:  ./run-qemu.sh"
 echo "Other NIC:     ./run-qemu.sh e1000"

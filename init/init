@@ -1,6 +1,19 @@
 #!/bin/sh
-# Bring up every ethernet NIC, try IPv4 DHCP, run the startup list, then return
-# so init can start a shell. DHCP failure does not stop the boot.
+# First process. Bring up ethernet, try IPv4 DHCP, run the startup list,
+# then a shell. DHCP failure does not stop the boot.
+
+export PATH=/bin:/sbin:/usr/bin:/opt/prebuilt/bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev /dev/pts /run /tmp /proc /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+
+if [ -f /etc/hostname ]; then
+	hostname "$(cat /etc/hostname)" 2>/dev/null || true
+fi
 
 DHCP_RETRIES=6
 DHCP_TIMEOUT=3
@@ -8,6 +21,29 @@ if [ -f /etc/si-booter/network.conf ]; then
 	# shellcheck disable=SC1091
 	. /etc/si-booter/network.conf
 fi
+
+if [ -f /etc/si-booter/modules ]; then
+	while IFS= read -r mod || [ -n "$mod" ]; do
+		case "$mod" in
+		""|\#*) continue ;;
+		esac
+		modprobe "$mod" 2>/dev/null || true
+	done < /etc/si-booter/modules
+fi
+
+# Drivers may take a moment to register a netdev.
+i=0
+while [ "$i" -lt 5 ]; do
+	ready=0
+	for path in /sys/class/net/*; do
+		name=$(basename "$path")
+		[ "$name" = "lo" ] && continue
+		[ "$(cat "$path/type" 2>/dev/null)" = "1" ] && ready=1
+	done
+	[ "$ready" = "1" ] && break
+	i=$((i + 1))
+	sleep 1
+done
 
 strip_hex() {
 	v=$(cat "$1" 2>/dev/null || true)
@@ -49,6 +85,7 @@ for path in /sys/class/net/*; do
 	echo "si-booter: iface $name mac $mac driver $driver pci $pci ids $pci_ids"
 	ip link set dev "$name" up || echo "si-booter: could not bring $name up"
 
+	rm -f "/run/si-booter/$name"
 	if udhcpc -i "$name" -n -q -t "$DHCP_RETRIES" -T "$DHCP_TIMEOUT" \
 		-s /etc/si-booter/udhcpc.script; then
 		ipaddr=unknown
@@ -99,3 +136,4 @@ else
 fi
 
 echo "si-booter: starting shell"
+exec setsid cttyhack sh
