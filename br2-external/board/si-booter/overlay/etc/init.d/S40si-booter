@@ -1,0 +1,101 @@
+#!/bin/sh
+# Bring up every ethernet NIC, try IPv4 DHCP, run the startup list, then return
+# so init can start a shell. DHCP failure does not stop the boot.
+
+DHCP_RETRIES=6
+DHCP_TIMEOUT=3
+if [ -f /etc/si-booter/network.conf ]; then
+	# shellcheck disable=SC1091
+	. /etc/si-booter/network.conf
+fi
+
+strip_hex() {
+	v=$(cat "$1" 2>/dev/null || true)
+	v=${v#0x}
+	v=${v#0X}
+	printf '%s' "$v"
+}
+
+echo "si-booter: network"
+
+found=0
+for path in /sys/class/net/*; do
+	name=$(basename "$path")
+	[ "$name" = "lo" ] && continue
+	[ "$(cat "$path/type" 2>/dev/null)" = "1" ] || continue
+	found=1
+
+	mac=$(cat "$path/address" 2>/dev/null || echo unknown)
+	driver=unknown
+	if [ -L "$path/device/driver" ]; then
+		driver=$(basename "$(readlink "$path/device/driver")")
+	fi
+	pci=n/a
+	pci_ids=n/a
+	if [ -e "$path/device/vendor" ] && [ -e "$path/device/device" ]; then
+		ven=$(strip_hex "$path/device/vendor")
+		dev=$(strip_hex "$path/device/device")
+		pci_ids="${ven}:${dev}"
+		if [ -e "$path/device/subsystem_vendor" ]; then
+			sv=$(strip_hex "$path/device/subsystem_vendor")
+			sd=$(strip_hex "$path/device/subsystem_device")
+			pci_ids="$pci_ids subsystem ${sv}:${sd}"
+		fi
+	fi
+	if [ -L "$path/device" ]; then
+		pci=$(basename "$(readlink "$path/device")")
+	fi
+
+	echo "si-booter: iface $name mac $mac driver $driver pci $pci ids $pci_ids"
+	ip link set dev "$name" up || echo "si-booter: could not bring $name up"
+
+	if udhcpc -i "$name" -n -q -t "$DHCP_RETRIES" -T "$DHCP_TIMEOUT" \
+		-s /etc/si-booter/udhcpc.script; then
+		ipaddr=unknown
+		mask=unknown
+		gw=none
+		if [ -f "/run/si-booter/$name" ]; then
+			# shellcheck disable=SC1090
+			. "/run/si-booter/$name"
+			ipaddr=${ip:-unknown}
+			mask=${mask:-unknown}
+			gw=${router:-none}
+		fi
+		echo "si-booter: DHCP ok"
+		echo "  iface: $name"
+		echo "  ip: $ipaddr"
+		echo "  mask: $mask"
+		echo "  router: $gw"
+		echo "  mac: $mac"
+		echo "  driver: $driver"
+		echo "  pci: $pci $pci_ids"
+	else
+		echo "si-booter: DHCP failed"
+		echo "  iface: $name"
+		echo "  mac: $mac"
+		echo "  driver: $driver"
+		echo "  pci: $pci $pci_ids"
+		echo "  reason: no lease (timed out after ${DHCP_RETRIES} tries)"
+	fi
+done
+
+if [ "$found" = "0" ]; then
+	echo "si-booter: DHCP failed"
+	echo "  reason: no ethernet interface found"
+fi
+
+echo "si-booter: startup"
+if [ -f /etc/si-booter/startup ]; then
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		""|\#*) continue ;;
+		esac
+		echo "si-booter: running: $line"
+		# shellcheck disable=SC2086
+		sh -c "$line" || echo "si-booter: command failed ($?): $line"
+	done < /etc/si-booter/startup
+else
+	echo "si-booter: no /etc/si-booter/startup"
+fi
+
+echo "si-booter: starting shell"

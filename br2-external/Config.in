@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_SI_BOOTER_PATH/package/hello-si/Config.in"

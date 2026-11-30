@@ -1,0 +1,13 @@
+# si-booter. rcS brings up ethernet and runs config/startup.conf.
+# The shell is respawned afterwards, including when DHCP fails.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -o remount,rw /
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run /tmp
+::sysinit:/bin/mount -a
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+::respawn:/bin/sh
+tty1::respawn:/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

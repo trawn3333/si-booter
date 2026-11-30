@@ -1,0 +1,27 @@
+#!/bin/sh
+# BusyBox udhcpc hook. Applies the lease; S40si-booter prints the result.
+case "$1" in
+deconfig)
+	ip addr flush dev "$interface" 2>/dev/null || true
+	;;
+bound|renew)
+	ip link set dev "$interface" up
+	ip addr flush dev "$interface" 2>/dev/null || true
+	if [ -n "${subnet:-}" ]; then
+		ifconfig "$interface" "$ip" netmask "$subnet" up
+	else
+		ifconfig "$interface" "$ip" up
+	fi
+	gw=""
+	if [ -n "${router:-}" ]; then
+		# shellcheck disable=SC2086
+		set -- $router
+		gw=$1
+		route del default >/dev/null 2>&1 || true
+		route add default gw "$gw" dev "$interface"
+	fi
+	mkdir -p /run/si-booter
+	printf 'ip=%s\nmask=%s\nrouter=%s\n' "$ip" "${subnet:-}" "$gw" \
+		> "/run/si-booter/$interface"
+	;;
+esac

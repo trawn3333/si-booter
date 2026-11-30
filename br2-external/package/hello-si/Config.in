@@ -1,0 +1,5 @@
+config BR2_PACKAGE_HELLO_SI
+	bool "hello-si"
+	help
+	  Example program compiled from user/src/hello-si
+	  with the image toolchain and installed as /usr/bin/hello-si.
