@@ -33,7 +33,7 @@ The ISO is `dist/si-booter.iso`. That directory is not part of the git checkout.
 
 `config/si-booter.conf` sets the hostname and how long to wait for DHCP.
 
-`config/startup.conf` is the list of commands to run after DHCP is attempted, one per line. A program that does not exit holds off the shell. The shell still starts after the last command exits. Set `SHELL=no` in `config/si-booter.conf` to skip the shell. The default is `SHELL=yes`.
+`config/startup.conf` is the list of commands to run after DHCP is attempted, one per line. A program that does not exit holds off the shell. Ctrl-C on the serial console sends SIGINT to that program. If it exits from that (status 130), the shell starts. A program that ignores SIGINT keeps running; Ctrl-\ sends SIGQUIT, which stops a program that does not ignore that either. The shell still starts after the last command exits. Set `SHELL=no` in `config/si-booter.conf` to skip the shell. The default is `SHELL=yes`.
 
 To boot one program you already have, instead of the hello examples:
 
@@ -75,11 +75,11 @@ qemu-system-x86_64 \
   -nic none \
   -netdev user,id=net0 \
   -device igb,netdev=net0 \
-  -serial stdio \
-  -display none
+  -display none \
+  -serial mon:stdio
 ```
 
-Ctrl-C stops QEMU. The serial console is the shell. User-mode networking should offer `10.0.2.15/24` via `10.0.2.2`.
+The serial port is the console. Ctrl-C goes to the guest program, not to QEMU. Quit QEMU with Ctrl-A, then x (QEMU's own help shows `ctrl-a x`). Ctrl-A then h prints the other multiplex keys. User-mode networking should offer `10.0.2.15/24` via `10.0.2.2`.
 
 ## License
 

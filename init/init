@@ -129,8 +129,23 @@ if [ -f /etc/si-booter/startup ]; then
 		""|\#*) continue ;;
 		esac
 		echo "si-booter: running: $line"
-		# shellcheck disable=SC2086
-		sh -c "$line" || echo "si-booter: command failed ($?): $line"
+		# setsid + cttyhack make this the foreground job of the serial
+		# console, so Ctrl-C is SIGINT for the program rather than for init.
+		# set -m keeps the shell that launched it out of that process group.
+		setsid cttyhack sh -c "set -m
+$line"
+		status=$?
+		if [ "$status" -eq 130 ]; then
+			echo "si-booter: interrupted (exit 130)"
+			break
+		fi
+		if [ "$status" -eq 131 ]; then
+			echo "si-booter: quit (exit 131)"
+			break
+		fi
+		if [ "$status" -ne 0 ]; then
+			echo "si-booter: command failed ($status): $line"
+		fi
 	done < /etc/si-booter/startup
 else
 	echo "si-booter: no /etc/si-booter/startup"

@@ -4,6 +4,7 @@
 #   ./run-qemu.sh e1000
 #   ./run-qemu.sh e1000e
 #   ./run-qemu.sh virtio-net-pci
+# Serial is the console. Ctrl-C goes to the guest. Quit QEMU with Ctrl-A then x.
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -33,7 +34,8 @@ if [ -w /dev/kvm ]; then
 	ACCEL=kvm
 fi
 
-echo "run-qemu.sh: CD-ROM boot, NIC=${NIC}, accel=${ACCEL} (Ctrl-C stops QEMU)"
+echo "run-qemu.sh: CD-ROM boot, NIC=${NIC}, accel=${ACCEL}"
+echo "run-qemu.sh: serial console. Ctrl-C goes to the guest. Quit QEMU with Ctrl-A then x."
 exec qemu-system-x86_64 \
 	-machine "q35,accel=${ACCEL}" \
 	-m 512 \
@@ -42,6 +44,6 @@ exec qemu-system-x86_64 \
 	-nic none \
 	-netdev user,id=net0 \
 	-device "${NIC},netdev=net0" \
-	-serial stdio \
 	-display none \
+	-serial mon:stdio \
 	-no-reboot
