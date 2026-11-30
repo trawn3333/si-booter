@@ -33,7 +33,16 @@ The ISO is `dist/si-booter.iso`. That directory is not part of the git checkout.
 
 `config/si-booter.conf` sets the hostname and how long to wait for DHCP.
 
-`config/startup.conf` is the list of commands to run after DHCP is attempted, one per line. A program that does not exit holds off the shell; end it with `&` if it should stay running.
+`config/startup.conf` is the list of commands to run after DHCP is attempted, one per line. A program that does not exit holds off the shell. The shell still starts after the last command exits. Set `SHELL=no` in `config/si-booter.conf` to skip the shell. The default is `SHELL=yes`.
+
+To boot one program you already have, instead of the hello examples:
+
+```bash
+./scripts/set-binary.sh /path/to/full/binary
+./build-iso.sh
+```
+
+That copies the ELF into `user/prebuilt/bin/` and, with `readelf`, every shared library it needs (including `ld-linux-x86-64.so.2`) into `user/prebuilt/lib/`. It rewrites `config/startup.conf` so that one program is what runs. A dynamic binary is started as `/opt/prebuilt/run-with-libs /opt/prebuilt/bin/<name>`. A static binary is started directly, and the script says no libraries were needed. The hello-si and hello-prebuilt examples stay in the tree and are no longer the startup list. `readelf` comes from `binutils` (`sudo apt install binutils`) if it is not already installed.
 
 | What | Where you change it | Where it lands in the image |
 | --- | --- | --- |
@@ -42,7 +51,7 @@ The ISO is `dist/si-booter.iso`. That directory is not part of the git checkout.
 
 Host `gcc -static` is required for programs compiled from `user/src/`. BusyBox in the image is the static distro binary and there is no dynamic libc unless you ship one. The example `user/prebuilt/hello-prebuilt.c` is also static-linked at build time and installed as `/opt/prebuilt/hello-prebuilt`. A file of that name in `user/prebuilt/bin/` replaces it.
 
-A static binary you built on Pop!_OS (`gcc -static -O2 -o user/prebuilt/bin/myprog myprog.c`) does not need extra libraries. A dynamic binary needs its libraries in `user/prebuilt/lib/`. Run it with `/opt/prebuilt/run-with-libs /opt/prebuilt/bin/myprog`. If `user/prebuilt/lib/ld-linux-x86-64.so.2` is present, that wrapper uses it.
+A static binary you built on Pop!_OS (`gcc -static -O2 -o user/prebuilt/bin/myprog myprog.c`) does not need extra libraries. A dynamic binary needs its libraries in `user/prebuilt/lib/`. `./scripts/set-binary.sh` copies those for you. Run a dynamic one with `/opt/prebuilt/run-with-libs /opt/prebuilt/bin/myprog`. If `user/prebuilt/lib/ld-linux-x86-64.so.2` is present, that wrapper uses it.
 
 The startup list is copied into the initramfs. The root filesystem is RAM-only. A FAT partition you can edit without rebuilding fits a later USB image, not this CD.
 

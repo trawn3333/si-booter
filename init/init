@@ -17,6 +17,7 @@ fi
 
 DHCP_RETRIES=6
 DHCP_TIMEOUT=3
+SHELL=yes
 if [ -f /etc/si-booter/network.conf ]; then
 	# shellcheck disable=SC1091
 	. /etc/si-booter/network.conf
@@ -133,6 +134,13 @@ if [ -f /etc/si-booter/startup ]; then
 	done < /etc/si-booter/startup
 else
 	echo "si-booter: no /etc/si-booter/startup"
+fi
+
+if [ "$SHELL" = "no" ]; then
+	echo "si-booter: SHELL=no, not starting a shell"
+	while true; do
+		sleep 3600
+	done
 fi
 
 echo "si-booter: starting shell"

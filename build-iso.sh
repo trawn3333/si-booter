@@ -121,12 +121,22 @@ sanitize_cwd_path LD_LIBRARY_PATH
 sanitize_cwd_path LIBRARY_PATH
 sanitize_cwd_path CPATH
 
+# SHELL is the login shell in the environment. The config file owns that name.
+unset SHELL
 # shellcheck disable=SC1091
 . "$ROOT/config/si-booter.conf"
 : "${HOSTNAME:=si-booter}"
 : "${DHCP_RETRIES:=6}"
 : "${DHCP_TIMEOUT:=3}"
 : "${STARTUP:=config/startup.conf}"
+: "${SHELL:=yes}"
+case "$SHELL" in
+yes|no) ;;
+*)
+	echo "build-iso.sh: SHELL in config/si-booter.conf must be yes or no (got: $SHELL)." >&2
+	exit 1
+	;;
+esac
 if [ ! -f "$ROOT/$STARTUP" ]; then
 	echo "build-iso.sh: startup list not found: $ROOT/$STARTUP" >&2
 	exit 1
@@ -202,6 +212,7 @@ printf '%s\n' "$HOSTNAME" > "$ROOTFS/etc/hostname"
 cat > "$ROOTFS/etc/si-booter/network.conf" <<EOF
 DHCP_RETRIES=$DHCP_RETRIES
 DHCP_TIMEOUT=$DHCP_TIMEOUT
+SHELL=$SHELL
 EOF
 
 # Ethernet drivers to load, plus whatever they depend on.
