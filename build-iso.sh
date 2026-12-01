@@ -6,7 +6,51 @@ set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$ROOT"
 
-APT_LINE="sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file wpasupplicant binutils"
+# Same line the BIOS menu and the UEFI GRUB menu pass to the kernel.
+KERNEL_APPEND="console=tty0 console=ttyS0,115200"
+
+usage() {
+	cat <<EOF
+usage: ./build-iso.sh [--boot bios|uefi|both]
+
+  --boot bios   legacy CSM / isolinux only
+  --boot uefi   UEFI only (Dell XPS 13 9370 and other machines with no CSM)
+  --boot both   USB-bootable hybrid (default when nothing else is chosen)
+
+BOOT_MODE= in config/si-booter.conf does the same thing. If neither the
+flag nor the config sets a mode and stdin is a terminal, the script asks.
+Otherwise it uses both.
+EOF
+}
+
+BOOT_FLAG=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--boot)
+		if [ $# -lt 2 ]; then
+			echo "build-iso.sh: --boot needs bios, uefi, or both" >&2
+			exit 2
+		fi
+		BOOT_FLAG=$2
+		shift 2
+		;;
+	--boot=*)
+		BOOT_FLAG=${1#--boot=}
+		shift
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "build-iso.sh: unknown argument: $1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+APT_LINE="sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file wpasupplicant binutils grub-efi-amd64-bin grub-common mtools ovmf"
 
 missing=()
 need() {
@@ -47,27 +91,6 @@ for applet in sh udhcpc modprobe ip ifconfig route mount cat; do
 		exit 1
 	fi
 done
-
-ISOLINUX_BIN=""
-for cand in /usr/lib/ISOLINUX/isolinux.bin /usr/lib/isolinux/isolinux.bin; do
-	if [ -f "$cand" ]; then
-		ISOLINUX_BIN=$cand
-		break
-	fi
-done
-LDLINUX=""
-for cand in /usr/lib/syslinux/modules/bios/ldlinux.c32 /usr/lib/syslinux/ldlinux.c32; do
-	if [ -f "$cand" ]; then
-		LDLINUX=$cand
-		break
-	fi
-done
-if [ -z "$ISOLINUX_BIN" ] || [ -z "$LDLINUX" ]; then
-	echo "build-iso.sh: isolinux files are missing." >&2
-	echo "  looked for isolinux.bin and ldlinux.c32" >&2
-	echo "On Pop!_OS: sudo apt install isolinux syslinux-common" >&2
-	exit 1
-fi
 
 if [ ! -f "$ROOT/config/si-booter.conf" ]; then
 	echo "build-iso.sh: missing $ROOT/config/si-booter.conf" >&2
@@ -125,6 +148,7 @@ sanitize_cwd_path CPATH
 # DNS may also be set in the environment; the config file owns it too.
 unset SHELL
 unset DNS
+unset BOOT_MODE
 # shellcheck disable=SC1091
 . "$ROOT/config/si-booter.conf"
 : "${HOSTNAME:=si-booter}"
@@ -133,6 +157,38 @@ unset DNS
 : "${STARTUP:=config/startup.conf}"
 : "${SHELL:=yes}"
 : "${DNS:=8.8.8.8}"
+if [ -n "$BOOT_FLAG" ]; then
+	BOOT_MODE=$BOOT_FLAG
+elif [ -z "${BOOT_MODE:-}" ]; then
+	if [ -t 0 ]; then
+		echo "How should this ISO boot?"
+		echo "  1) bios   legacy CSM"
+		echo "  2) uefi   UEFI only (Dell XPS 13 9370 has no CSM)"
+		echo "  3) both   USB stick for BIOS and UEFI (default)"
+		printf "Choice [3]: "
+		read -r boot_choice || boot_choice=3
+		case ${boot_choice:-3} in
+		1|bios) BOOT_MODE=bios ;;
+		2|uefi) BOOT_MODE=uefi ;;
+		3|both|"") BOOT_MODE=both ;;
+		*)
+			echo "build-iso.sh: pick 1, 2, or 3 (got: $boot_choice)." >&2
+			exit 2
+			;;
+		esac
+	else
+		echo "build-iso.sh: no boot mode given and stdin is not a terminal; using both"
+		BOOT_MODE=both
+	fi
+fi
+case "$BOOT_MODE" in
+bios|uefi|both) ;;
+*)
+	echo "build-iso.sh: boot mode must be bios, uefi, or both (got: $BOOT_MODE)." >&2
+	exit 2
+	;;
+esac
+echo "build-iso.sh: boot mode ${BOOT_MODE}"
 case "$SHELL" in
 yes|no) ;;
 *)
@@ -411,32 +467,126 @@ else
 	fi
 fi
 cp "$initrd" "$ISO_ROOT/boot/initrd.gz"
-cp "$ISOLINUX_BIN" "$ISO_ROOT/isolinux/isolinux.bin"
-cp "$LDLINUX" "$ISO_ROOT/isolinux/ldlinux.c32"
-chmod u+w "$ISO_ROOT/isolinux/isolinux.bin"
-cat > "$ISO_ROOT/isolinux/isolinux.cfg" <<'EOF'
+
+want_bios=0
+want_uefi=0
+case "$BOOT_MODE" in
+bios) want_bios=1 ;;
+uefi) want_uefi=1 ;;
+both) want_bios=1; want_uefi=1 ;;
+esac
+
+if [ "$want_bios" = 1 ]; then
+	ISOLINUX_BIN=""
+	for cand in /usr/lib/ISOLINUX/isolinux.bin /usr/lib/isolinux/isolinux.bin; do
+		if [ -f "$cand" ]; then
+			ISOLINUX_BIN=$cand
+			break
+		fi
+	done
+	LDLINUX=""
+	for cand in /usr/lib/syslinux/modules/bios/ldlinux.c32 /usr/lib/syslinux/ldlinux.c32; do
+		if [ -f "$cand" ]; then
+			LDLINUX=$cand
+			break
+		fi
+	done
+	ISOHDPFX=""
+	for cand in /usr/lib/ISOLINUX/isohdpfx.bin /usr/lib/syslinux/mbr/isohdpfx.bin /usr/lib/syslinux/isohdpfx.bin; do
+		if [ -f "$cand" ]; then
+			ISOHDPFX=$cand
+			break
+		fi
+	done
+	if [ -z "$ISOLINUX_BIN" ] || [ -z "$LDLINUX" ] || [ -z "$ISOHDPFX" ]; then
+		echo "build-iso.sh: BIOS boot files are missing (isolinux.bin, ldlinux.c32, isohdpfx.bin)." >&2
+		echo "On Pop!_OS: sudo apt install isolinux syslinux-common" >&2
+		exit 1
+	fi
+	cp "$ISOLINUX_BIN" "$ISO_ROOT/isolinux/isolinux.bin"
+	cp "$LDLINUX" "$ISO_ROOT/isolinux/ldlinux.c32"
+	chmod u+w "$ISO_ROOT/isolinux/isolinux.bin"
+	cat > "$ISO_ROOT/isolinux/isolinux.cfg" <<EOF
 serial 0 115200
 default si-booter
 timeout 10
 label si-booter
 	kernel /boot/vmlinuz
 	initrd /boot/initrd.gz
-	append console=tty0 console=ttyS0,115200
+	append ${KERNEL_APPEND}
 EOF
+fi
+
+if [ "$want_uefi" = 1 ]; then
+	if ! command -v grub-mkstandalone >/dev/null 2>&1 || [ ! -f /usr/lib/grub/x86_64-efi/modinfo.sh ]; then
+		echo "build-iso.sh: grub-mkstandalone or the x86_64-efi modules are missing." >&2
+		echo "On Pop!_OS: sudo apt install grub-efi-amd64-bin grub-common" >&2
+		exit 1
+	fi
+	if ! command -v mformat >/dev/null 2>&1 || ! command -v mcopy >/dev/null 2>&1 || ! command -v mmd >/dev/null 2>&1; then
+		echo "build-iso.sh: mtools is missing (mformat, mmd, mcopy)." >&2
+		echo "On Pop!_OS: sudo apt install mtools" >&2
+		exit 1
+	fi
+	grub_cfg="$WORK/grub.cfg"
+	cat > "$grub_cfg" <<EOF
+serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
+terminal_input console serial
+terminal_output console serial
+set timeout=1
+set default=0
+search --file --set=root /boot/vmlinuz
+menuentry "si-booter" {
+	linux /boot/vmlinuz ${KERNEL_APPEND}
+	initrd /boot/initrd.gz
+}
+EOF
+	mkdir -p "$ISO_ROOT/EFI/BOOT" "$WORK"
+	grub-mkstandalone -O x86_64-efi \
+		--modules="part_gpt part_msdos fat iso9660 normal linux echo serial search search_fs_file" \
+		-o "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" \
+		"boot/grub/grub.cfg=$grub_cfg"
+	efi_bytes=$(stat -c %s "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI")
+	img_mb=$(( (efi_bytes + 2 * 1024 * 1024 + 1048575) / 1048576 ))
+	if [ "$img_mb" -lt 8 ]; then
+		img_mb=8
+	fi
+	efi_img="$ISO_ROOT/boot/efiboot.img"
+	dd if=/dev/zero of="$efi_img" bs=1M count="$img_mb" status=none
+	mformat -i "$efi_img" ::
+	mmd -i "$efi_img" ::/EFI ::/EFI/BOOT
+	mcopy -i "$efi_img" "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+fi
 
 ISO="$ROOT/dist/si-booter.iso"
-xorriso -as mkisofs \
-	-o "$ISO" \
-	-b isolinux/isolinux.bin \
-	-c isolinux/boot.cat \
-	-no-emul-boot \
-	-boot-load-size 4 \
-	-boot-info-table \
-	"$ISO_ROOT" >/dev/null 2>&1
+xorriso_args=(-as mkisofs -o "$ISO")
+if [ "$want_bios" = 1 ]; then
+	xorriso_args+=(
+		-isohybrid-mbr "$ISOHDPFX"
+		-c isolinux/boot.cat
+		-b isolinux/isolinux.bin
+		-no-emul-boot
+		-boot-load-size 4
+		-boot-info-table
+	)
+fi
+if [ "$want_uefi" = 1 ]; then
+	if [ "$want_bios" = 1 ]; then
+		xorriso_args+=(-eltorito-alt-boot)
+	fi
+	xorriso_args+=(
+		-e boot/efiboot.img
+		-no-emul-boot
+		-isohybrid-gpt-basdat
+	)
+fi
+xorriso_args+=("$ISO_ROOT")
+xorriso "${xorriso_args[@]}" >/dev/null 2>&1
 
 elapsed=$((SECONDS - start))
 iso_bytes=$(stat -c %s "$ISO")
-echo "build-iso.sh: wrote $ISO (kernel ${kver}, ${iso_bytes} bytes, ${elapsed}s to pack the image)"
+echo "build-iso.sh: wrote $ISO (kernel ${kver}, boot ${BOOT_MODE}, ${iso_bytes} bytes, ${elapsed}s to pack the image)"
 echo "This ISO boots the kernel from this machine. Another machine needs that kernel to include igb, e1000, e1000e, and virtio_net."
 echo "Test it with:  ./run-qemu.sh"
-echo "Other NIC:     ./run-qemu.sh e1000"
+echo "UEFI CD:       ./run-qemu.sh --uefi"
+echo "UEFI USB:      ./run-qemu.sh --uefi --usb"

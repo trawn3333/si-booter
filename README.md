@@ -9,11 +9,11 @@ The ISO is tied to that kernel. QEMU and a real Intel I211 both need the kernel 
 ## On your machine
 
 ```bash
-sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file qemu-system-x86 wpasupplicant binutils
+sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file qemu-system-x86 wpasupplicant binutils grub-efi-amd64-bin grub-common mtools ovmf
 git clone https://github.com/trawn3333/si-booter
 cd si-booter
 # edit config/si-booter.conf and config/startup.conf
-./build-iso.sh
+./build-iso.sh --boot both
 ./run-qemu.sh
 ```
 
@@ -28,6 +28,29 @@ sudo chmod a+r /boot/vmlinuz-$(uname -r)
 If `LD_LIBRARY_PATH` contains the current directory (a `.` or an empty colon field), the script removes those entries, keeps any real directories, and prints a one-line note.
 
 The ISO is `dist/si-booter.iso`. That directory is not part of the git checkout. A leftover `build/` from an older Buildroot attempt is not used. You can delete it.
+
+## BIOS, UEFI, and a USB stick
+
+`./build-iso.sh --boot bios` is legacy CSM only. `--boot uefi` is UEFI only. `--boot both` (the default when you do not choose) is a hybrid image: isolinux plus an EFI System Partition, so the same file can be written to a USB stick and boot on BIOS or UEFI. A Dell XPS 13 9370 is UEFI-only and has no CSM, so `bios` alone will not start there. Secure Boot must be off.
+
+From a terminal, if you pass no `--boot` and `BOOT_MODE` is not set in `config/si-booter.conf`, the script asks:
+
+```text
+1) bios
+2) uefi
+3) both   (default; press Enter)
+```
+
+`BOOT_MODE=both` in the config skips the question. A script or any run whose stdin is not a terminal uses `both` and prints that.
+
+Find the stick with `lsblk` before you write. The target is the whole USB disk, not a partition, and it must not be the disk the machine boots from.
+
+```bash
+lsblk
+sudo dd if=dist/si-booter.iso of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+On a Dell, F12 opens the one-time boot menu. Pick the USB entry under UEFI. Secure Boot has to be off; this image is not signed.
 
 ## What to edit
 
@@ -76,9 +99,12 @@ QEMU has no real Wi-Fi. A wired `./run-qemu.sh` boot does not exercise associati
 ```bash
 ./run-qemu.sh
 ./run-qemu.sh e1000
-./run-qemu.sh e1000e
-./run-qemu.sh virtio-net-pci
+./run-qemu.sh --uefi
+./run-qemu.sh --uefi --usb
+./run-qemu.sh --disk
 ```
+
+`--uefi` uses OVMF (`ovmf` package). `--usb` attaches the ISO as a USB disk. `--disk` attaches it as a hard disk. Those last two check the hybrid layout.
 
 `./run-qemu.sh` uses `-device igb`. That is QEMU's 82576. Linux drives it with `igb`, the same driver as an Intel I211 `[8086:1539]`. It is not the I211, and a lease in QEMU does not prove the Gigabyte board `[1458:e000]` works. The ISO will only see that board if the kernel you packed was built with `igb`, which a Pop!_OS kernel is. Do not use a daily desktop as the first real-hardware trial.
 
