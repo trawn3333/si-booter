@@ -94,9 +94,9 @@ The image packs the laptop Wi-Fi drivers this kernel actually has (`iwlwifi`, `a
 
 QEMU has no real Wi-Fi. A wired `./run-qemu.sh` boot does not exercise association.
 
-The boot menu waits 10 seconds. The entries are `si-booter`, `si-booter (no Wi-Fi)`, and `si-booter (Wi-Fi debug)`. On a Dell, F12 then the USB device gets you to that menu. `no Wi-Fi` adds `si.nowifi` and skips association. `Wi-Fi debug` adds `si.wifidebug` and keeps a longer supplicant log in a file, not on the console.
+The boot menu shows three entries for a few seconds: `si-booter`, `si-booter (no Wi-Fi)`, and `si-booter (Wi-Fi debug)`. Editing the command line is turned off. On a Dell, F12 then the USB device gets you to that menu. `no Wi-Fi` adds `si.nowifi` and skips association. The shell is on the laptop screen (`console=tty0` is last). `Wi-Fi debug` adds `si.wifidebug` and keeps a longer supplicant log in a file, not on the console.
 
-Wi-Fi is given about 40 seconds. It then stops, prints a short diagnosis, and the shell starts either way. The full text is `/run/si-booter/wifi-debug.txt`. The ISO itself is not writable, so that file disappears on reboot; read it before you power off. `WIFI_COUNTRY` in `config/si-booter.conf` defaults to `US`.
+Wi-Fi prints that it is starting, runs for about 40 seconds, then stops and the shell starts either way. The full text is `/run/si-booter/wifi-debug.txt`. The ISO itself is not writable, so that file disappears on reboot; read it before you power off. `WIFI_COUNTRY` in `config/si-booter.conf` defaults to `US`.
 
 A Killer 1435 is a QCA6174. The build packs `ath10k/QCA6174/hw3.0` (`firmware-6.bin`, `board-2.bin`, `board.bin`) and hw2.1 when this machine has those files, plus `regulatory.db`. If the console used to scroll ath10k messages forever, rebuild and pick `si-booter (no Wi-Fi)` once so you can look around, or use the normal entry and wait for the shell.
 

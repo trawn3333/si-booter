@@ -7,9 +7,10 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$ROOT"
 
 # Same line the BIOS menu and the UEFI GRUB menu pass to the kernel.
-# loglevel=3 and quiet keep ath10k/firmware chatter off the console.
+# The last console= is /dev/console. tty0 must be last or the laptop
+# screen goes blank and the shell only exists on a serial port.
 # si.nowifi and si.wifidebug are added by the boot-menu entries.
-KERNEL_APPEND="loglevel=3 quiet console=tty0 console=ttyS0,115200"
+KERNEL_APPEND="console=ttyS0,115200 console=tty0"
 
 usage() {
 	cat <<EOF
@@ -527,10 +528,12 @@ if [ "$want_bios" = 1 ]; then
 	chmod u+w "$ISO_ROOT/isolinux/isolinux.bin"
 	cat > "$ISO_ROOT/isolinux/isolinux.cfg" <<EOF
 serial 0 115200
-console 0
 default si-booter
-timeout 100
+timeout 50
 ui menu.c32
+prompt 0
+noescape 1
+menu tabmsg
 menu title si-booter
 label si-booter
 	menu label si-booter
@@ -563,28 +566,31 @@ if [ "$want_uefi" = 1 ]; then
 	fi
 	grub_cfg="$WORK/grub.cfg"
 	cat > "$grub_cfg" <<EOF
-serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
-terminal_input console serial
-terminal_output console serial
-set timeout=10
+insmod all_video
+set gfxpayload=text
+terminal_input console
+terminal_output console
+set timeout_style=menu
+set timeout=3
 set default=0
+set superusers="root"
 search --file --set=root /boot/vmlinuz
-menuentry "si-booter" {
+menuentry "si-booter" --unrestricted {
 	linux /boot/vmlinuz ${KERNEL_APPEND}
 	initrd /boot/initrd.gz
 }
-menuentry "si-booter (no Wi-Fi)" {
+menuentry "si-booter (no Wi-Fi)" --unrestricted {
 	linux /boot/vmlinuz ${KERNEL_APPEND} si.nowifi
 	initrd /boot/initrd.gz
 }
-menuentry "si-booter (Wi-Fi debug)" {
+menuentry "si-booter (Wi-Fi debug)" --unrestricted {
 	linux /boot/vmlinuz ${KERNEL_APPEND} si.wifidebug
 	initrd /boot/initrd.gz
 }
 EOF
 	mkdir -p "$ISO_ROOT/EFI/BOOT" "$WORK"
 	grub-mkstandalone -O x86_64-efi \
-		--modules="part_gpt part_msdos fat iso9660 normal linux echo serial search search_fs_file" \
+		--modules="part_gpt part_msdos fat iso9660 normal linux echo search search_fs_file all_video gfxterm video video_fb efi_gop" \
 		-o "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" \
 		"boot/grub/grub.cfg=$grub_cfg"
 	efi_bytes=$(stat -c %s "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI")

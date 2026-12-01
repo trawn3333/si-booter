@@ -124,5 +124,5 @@ else
 fi
 
 echo "run-qemu.sh: ${how}, NIC=${NIC}, accel=${ACCEL}"
-echo "run-qemu.sh: serial console. Ctrl-C goes to the guest. Quit QEMU with Ctrl-A then x."
+echo "run-qemu.sh: the shell is on the VGA console. Serial still shows kernel messages. Ctrl-C goes to the guest. Quit QEMU with Ctrl-A then x."
 exec qemu-system-x86_64 "${args[@]}"

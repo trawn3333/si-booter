@@ -195,6 +195,7 @@ try_wifi() {
 		echo "si-booter: Wi-Fi skipped (si.nowifi)"
 		return 0
 	fi
+	echo "si-booter: trying Wi-Fi (up to ${WIFI_BUDGET}s), then a shell"
 	if [ ! -f /etc/si-booter/wpa_supplicant.conf ]; then
 		if wifi_any; then
 			echo "si-booter: Wi-Fi skipped (no config/wifi.conf when the ISO was built)"

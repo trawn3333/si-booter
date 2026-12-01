@@ -6,12 +6,16 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/prebuilt/bin
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-# Keep driver chatter off the console. The ring buffer is still readable with dmesg.
-dmesg -n 1 2>/dev/null || true
 mkdir -p /dev /dev/pts /run /tmp /proc /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts 2>/dev/null || true
+# The screen is /dev/tty0. Kernel messages stay in the ring buffer.
+if [ -c /dev/tty0 ]; then
+	exec >/dev/tty0 2>&1 </dev/tty0
+fi
+echo "si-booter: init"
+dmesg -n 1 2>/dev/null || true
 
 if [ -f /etc/hostname ]; then
 	hostname "$(cat /etc/hostname)" 2>/dev/null || true
