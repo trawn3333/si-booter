@@ -1,0 +1,25 @@
+# Copy this file to config/wifi.conf and put your networks in it, then run
+# ./build-iso.sh. config/wifi.conf is gitignored. Do not commit it.
+#
+# Networks are tried in the order they appear. The first is preferred.
+# A blank line, or a line whose first character is #, is ignored.
+# Each network is a block. The rest of an ssid or psk line, after one space,
+# is the value, so spaces and characters such as ^ are literal. Do not add quotes.
+# A passphrase must be 8 to 63 characters. The build does not print it.
+#
+#   network
+#   ssid the rest of this line is the SSID
+#   psk the rest of this line is the passphrase
+#   end
+#
+# For an open network, use a line "open" instead of "psk".
+
+network
+ssid My Network
+psk change-me-please
+end
+
+network
+ssid Guest
+open
+end

@@ -2,7 +2,7 @@
 # First process. Bring up ethernet, try IPv4 DHCP, run the startup list,
 # then a shell. DHCP failure does not stop the boot.
 
-export PATH=/bin:/sbin:/usr/bin:/opt/prebuilt/bin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/prebuilt/bin
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -53,39 +53,37 @@ strip_hex() {
 	printf '%s' "$v"
 }
 
-echo "si-booter: network"
+is_wireless() {
+	[ -d "/sys/class/net/$1/wireless" ] || [ -d "/sys/class/net/$1/phy80211" ]
+}
 
-found=0
-for path in /sys/class/net/*; do
-	name=$(basename "$path")
-	[ "$name" = "lo" ] && continue
-	[ "$(cat "$path/type" 2>/dev/null)" = "1" ] || continue
-	found=1
-
-	mac=$(cat "$path/address" 2>/dev/null || echo unknown)
-	driver=unknown
-	if [ -L "$path/device/driver" ]; then
-		driver=$(basename "$(readlink "$path/device/driver")")
+describe_iface() {
+	name=$1
+	IFACE_MAC=$(cat "/sys/class/net/$name/address" 2>/dev/null || echo unknown)
+	IFACE_DRIVER=unknown
+	if [ -L "/sys/class/net/$name/device/driver" ]; then
+		IFACE_DRIVER=$(basename "$(readlink "/sys/class/net/$name/device/driver")")
 	fi
-	pci=n/a
-	pci_ids=n/a
-	if [ -e "$path/device/vendor" ] && [ -e "$path/device/device" ]; then
-		ven=$(strip_hex "$path/device/vendor")
-		dev=$(strip_hex "$path/device/device")
-		pci_ids="${ven}:${dev}"
-		if [ -e "$path/device/subsystem_vendor" ]; then
-			sv=$(strip_hex "$path/device/subsystem_vendor")
-			sd=$(strip_hex "$path/device/subsystem_device")
-			pci_ids="$pci_ids subsystem ${sv}:${sd}"
+	IFACE_PCI=n/a
+	IFACE_IDS=n/a
+	if [ -e "/sys/class/net/$name/device/vendor" ] && [ -e "/sys/class/net/$name/device/device" ]; then
+		ven=$(strip_hex "/sys/class/net/$name/device/vendor")
+		dev=$(strip_hex "/sys/class/net/$name/device/device")
+		IFACE_IDS="${ven}:${dev}"
+		if [ -e "/sys/class/net/$name/device/subsystem_vendor" ]; then
+			sv=$(strip_hex "/sys/class/net/$name/device/subsystem_vendor")
+			sd=$(strip_hex "/sys/class/net/$name/device/subsystem_device")
+			IFACE_IDS="$IFACE_IDS subsystem ${sv}:${sd}"
 		fi
 	fi
-	if [ -L "$path/device" ]; then
-		pci=$(basename "$(readlink "$path/device")")
+	if [ -L "/sys/class/net/$name/device" ]; then
+		IFACE_PCI=$(basename "$(readlink "/sys/class/net/$name/device")")
 	fi
+	echo "si-booter: iface $name mac $IFACE_MAC driver $IFACE_DRIVER pci $IFACE_PCI ids $IFACE_IDS"
+}
 
-	echo "si-booter: iface $name mac $mac driver $driver pci $pci ids $pci_ids"
-	ip link set dev "$name" up || echo "si-booter: could not bring $name up"
-
+dhcp_iface() {
+	name=$1
 	rm -f "/run/si-booter/$name"
 	if udhcpc -i "$name" -n -q -t "$DHCP_RETRIES" -T "$DHCP_TIMEOUT" \
 		-s /etc/si-booter/udhcpc.script; then
@@ -109,22 +107,54 @@ for path in /sys/class/net/*; do
 		echo "  mask: $mask"
 		echo "  router: $gw"
 		echo "  dns: $nameservers"
-		echo "  mac: $mac"
-		echo "  driver: $driver"
-		echo "  pci: $pci $pci_ids"
-	else
-		echo "si-booter: DHCP failed"
-		echo "  iface: $name"
-		echo "  mac: $mac"
-		echo "  driver: $driver"
-		echo "  pci: $pci $pci_ids"
-		echo "  reason: no lease (timed out after ${DHCP_RETRIES} tries)"
+		echo "  mac: $IFACE_MAC"
+		echo "  driver: $IFACE_DRIVER"
+		echo "  pci: $IFACE_PCI $IFACE_IDS"
+		return 0
+	fi
+	echo "si-booter: DHCP failed"
+	echo "  iface: $name"
+	echo "  mac: $IFACE_MAC"
+	echo "  driver: $IFACE_DRIVER"
+	echo "  pci: $IFACE_PCI $IFACE_IDS"
+	echo "  reason: no lease (timed out after ${DHCP_RETRIES} tries)"
+	return 1
+}
+
+# shellcheck disable=SC1091
+. /etc/si-booter/wifi.sh
+
+echo "si-booter: network"
+si-netinfo --unbound
+
+wired_ok=0
+wired_seen=0
+for path in /sys/class/net/*; do
+	name=$(basename "$path")
+	[ "$name" = "lo" ] && continue
+	[ "$(cat "$path/type" 2>/dev/null)" = "1" ] || continue
+	if is_wireless "$name"; then
+		continue
+	fi
+	wired_seen=1
+	describe_iface "$name"
+	ip link set dev "$name" up || echo "si-booter: could not bring $name up"
+	if dhcp_iface "$name"; then
+		wired_ok=1
 	fi
 done
 
-if [ "$found" = "0" ]; then
+if [ "$wired_seen" = 0 ]; then
 	echo "si-booter: DHCP failed"
 	echo "  reason: no ethernet interface found"
+fi
+
+if [ "$wired_ok" = 1 ]; then
+	if [ -f /etc/si-booter/wpa_supplicant.conf ]; then
+		echo "si-booter: wired lease acquired, skipping Wi-Fi"
+	fi
+else
+	try_wifi
 fi
 
 echo "si-booter: startup"

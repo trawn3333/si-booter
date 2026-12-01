@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$ROOT"
 
-APT_LINE="sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file"
+APT_LINE="sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file wpasupplicant binutils"
 
 missing=()
 need() {
@@ -225,6 +225,11 @@ EOF
 SEED_MODULES=(igb e1000 e1000e virtio_net virtio_pci virtio_ring)
 declare -A SEEN=()
 MODULE_NAMES=()
+# shellcheck disable=SC1091
+. "$ROOT/scripts/pack-wifi.sh"
+KCONFIG="/boot/config-${kver}"
+declare -A FW_DONE=()
+FW_BYTES=0
 
 add_module() {
 	local name=$1 dep
@@ -248,6 +253,7 @@ add_module() {
 for name in "${SEED_MODULES[@]}"; do
 	add_module "$name"
 done
+wifi_collect_modules
 
 install_ko() {
 	local name=$1 ko dest rel
@@ -282,20 +288,22 @@ install_ko() {
 		exit 1
 		;;
 	esac
-	# Firmware named by the module, if this machine has it.
 	local fw
 	while IFS= read -r fw; do
 		[ -n "$fw" ] || continue
-		if [ -f "/lib/firmware/$fw" ]; then
-			mkdir -p "$ROOTFS/lib/firmware/$(dirname "$fw")"
-			cp -a "/lib/firmware/$fw" "$ROOTFS/lib/firmware/$fw"
-		fi
+		copy_firmware_name "$fw" || true
 	done < <(modinfo -k "$kver" -F firmware "$name" 2>/dev/null || true)
 }
 
 for name in "${MODULE_NAMES[@]}"; do
 	install_ko "$name"
 done
+if [ -n "${SEEN[iwlwifi]+x}" ]; then
+	wifi_copy_iwlwifi_firmware
+fi
+if [ "$FW_BYTES" -gt 0 ]; then
+	echo "build-iso.sh: firmware packed: $((FW_BYTES / 1024 / 1024)) MB"
+fi
 
 mkdir -p "$ROOTFS/lib/modules/${kver}"
 for meta in modules.builtin modules.builtin.modinfo modules.order; do
@@ -312,7 +320,19 @@ fi
 	for name in "${SEED_MODULES[@]}"; do
 		printf '%s\n' "$name"
 	done
+	for name in "${WIFI_LEAF[@]}"; do
+		printf '%s\n' "$name"
+	done
 } > "$ROOTFS/etc/si-booter/modules"
+install -m 0755 "$ROOT/init/si-netinfo" "$ROOTFS/usr/bin/si-netinfo"
+mkdir -p "$ROOTFS/usr/sbin"
+if ! gcc -static -O2 -o "$ROOTFS/usr/sbin/si-rfkill" "$ROOT/init/si-rfkill.c"; then
+	echo "build-iso.sh: failed to build init/si-rfkill.c" >&2
+	exit 1
+fi
+chmod 755 "$ROOTFS/usr/sbin/si-rfkill"
+install -m 0644 "$ROOT/init/wifi.sh" "$ROOTFS/etc/si-booter/wifi.sh"
+wifi_install_userspace
 
 if [ -f "$ROOT/user/src/hello-si/hello-si.c" ]; then
 	if ! gcc -static -O2 -Wall -o "$ROOTFS/usr/bin/hello-si" "$ROOT/user/src/hello-si/hello-si.c"; then
@@ -415,7 +435,8 @@ xorriso -as mkisofs \
 	"$ISO_ROOT" >/dev/null 2>&1
 
 elapsed=$((SECONDS - start))
-echo "build-iso.sh: wrote $ISO (kernel ${kver}, ${elapsed}s to pack the image)"
+iso_bytes=$(stat -c %s "$ISO")
+echo "build-iso.sh: wrote $ISO (kernel ${kver}, ${iso_bytes} bytes, ${elapsed}s to pack the image)"
 echo "This ISO boots the kernel from this machine. Another machine needs that kernel to include igb, e1000, e1000e, and virtio_net."
 echo "Test it with:  ./run-qemu.sh"
 echo "Other NIC:     ./run-qemu.sh e1000"

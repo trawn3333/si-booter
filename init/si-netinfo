@@ -1,0 +1,87 @@
+#!/bin/sh
+# Show interfaces, PCI network devices, rfkill, and firmware messages.
+#   si-netinfo
+#   si-netinfo --unbound
+
+strip_hex() {
+	v=$(cat "$1" 2>/dev/null || true)
+	v=${v#0x}
+	v=${v#0X}
+	printf '%s' "$v"
+}
+
+show_unbound() {
+	found=0
+	for dev in /sys/bus/pci/devices/*; do
+		[ -e "$dev/class" ] || continue
+		class=$(cat "$dev/class" 2>/dev/null || true)
+		case "$class" in
+		0x02*) ;;
+		*) continue ;;
+		esac
+		[ -L "$dev/driver" ] && continue
+		found=1
+		ven=$(strip_hex "$dev/vendor")
+		id=$(strip_hex "$dev/device")
+		echo "si-booter: unbound PCI network $(basename "$dev") class ${class#0x} ids ${ven}:${id}"
+	done
+	if [ "$found" = 0 ]; then
+		echo "si-booter: unbound PCI network devices: none"
+	fi
+}
+
+if [ "${1:-}" = "--unbound" ]; then
+	show_unbound
+	exit 0
+fi
+
+echo "si-booter: interfaces"
+for path in /sys/class/net/*; do
+	name=$(basename "$path")
+	mac=$(cat "$path/address" 2>/dev/null || echo unknown)
+	kind=other
+	if [ "$name" = "lo" ]; then
+		kind=loopback
+	elif [ -d "$path/wireless" ] || [ -d "$path/phy80211" ]; then
+		kind=wifi
+	elif [ "$(cat "$path/type" 2>/dev/null)" = "1" ]; then
+		kind=ethernet
+	fi
+	driver=none
+	if [ -L "$path/device/driver" ]; then
+		driver=$(basename "$(readlink "$path/device/driver")")
+	fi
+	state=$(cat "$path/operstate" 2>/dev/null || echo unknown)
+	echo "  $name $kind mac $mac driver $driver state $state"
+done
+
+echo "si-booter: PCI network devices"
+for dev in /sys/bus/pci/devices/*; do
+	[ -e "$dev/class" ] || continue
+	class=$(cat "$dev/class" 2>/dev/null || true)
+	case "$class" in
+	0x02*) ;;
+	*) continue ;;
+	esac
+	ven=$(strip_hex "$dev/vendor")
+	id=$(strip_hex "$dev/device")
+	driver=unbound
+	if [ -L "$dev/driver" ]; then
+		driver=$(basename "$(readlink "$dev/driver")")
+	fi
+	echo "  $(basename "$dev") class ${class#0x} ids ${ven}:${id} driver $driver"
+done
+
+echo "si-booter: rfkill"
+rf_found=0
+for dev in /sys/class/rfkill/rfkill*; do
+	[ -e "$dev/type" ] || continue
+	rf_found=1
+	echo "  $(cat "$dev/name" 2>/dev/null) type $(cat "$dev/type" 2>/dev/null) soft $(cat "$dev/soft" 2>/dev/null) hard $(cat "$dev/hard" 2>/dev/null)"
+done
+if [ "$rf_found" = 0 ]; then
+	echo "  none"
+fi
+
+echo "si-booter: firmware and wifi driver messages"
+dmesg 2>/dev/null | grep -i -E 'firmware|iwlwifi|iwlmvm|ath9k|ath10k|ath11k|rtw88|rtw89|brcmfmac|mt76|cfg80211|mac80211' | tail -40 || true

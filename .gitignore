@@ -1,3 +1,4 @@
 build/
 dist/
 *.iso
+config/wifi.conf

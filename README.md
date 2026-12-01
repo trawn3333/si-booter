@@ -1,6 +1,6 @@
 # si-booter
 
-A small Linux you build yourself. It is not a desktop. It boots, brings up ethernet with IPv4 DHCP, runs the programs you list, and then gives you a shell. If DHCP fails, it still reaches the shell and says why.
+A small Linux you build yourself. It is not a desktop. It boots, brings up wired ethernet with IPv4 DHCP, and if that gets no lease it tries the Wi-Fi networks in `config/wifi.conf`. Then it runs the programs you list and gives you a shell. If both fail, it still reaches the shell and says why.
 
 The image is an ISO made from software already on your machine. `./build-iso.sh` does not compile Linux and does not compile BusyBox. It takes the kernel you are running (`/boot/vmlinuz-$(uname -r)` and `/lib/modules/$(uname -r)`) and the distro's static BusyBox, packs an initramfs, and wraps that in a CD image with isolinux. The first build is seconds, not a toolchain build.
 
@@ -9,7 +9,7 @@ The ISO is tied to that kernel. QEMU and a real Intel I211 both need the kernel 
 ## On your machine
 
 ```bash
-sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file qemu-system-x86
+sudo apt install busybox-static isolinux syslinux-common xorriso cpio gzip gcc libc6-dev kmod zstd file qemu-system-x86 wpasupplicant binutils
 git clone https://github.com/trawn3333/si-booter
 cd si-booter
 # edit config/si-booter.conf and config/startup.conf
@@ -17,7 +17,7 @@ cd si-booter
 ./run-qemu.sh
 ```
 
-`qemu-system-x86` is only for the test boot. The script checks for the build tools and prints the install line if something is missing. It does not install packages for you.
+`qemu-system-x86` is only for the test boot. `wpasupplicant` is only required when `config/wifi.conf` exists. The script checks for the build tools and prints the install line if something is missing. It does not install packages for you.
 
 The running kernel has to be installed as a bootable image and a module tree. If `/boot/vmlinuz-$(uname -r)` or `/lib/modules/$(uname -r)` is missing, the script stops and tells you what to install. On some Ubuntu and Pop!_OS installs the kernel image is mode 600. If this user cannot read it, the script tries `sudo -n` and otherwise asks you to run:
 
@@ -54,6 +54,22 @@ Host `gcc -static` is required for programs compiled from `user/src/`. BusyBox i
 A static binary you built on Pop!_OS (`gcc -static -O2 -o user/prebuilt/bin/myprog myprog.c`) does not need extra libraries. A dynamic binary needs its libraries in `user/prebuilt/lib/`. `./scripts/set-binary.sh` copies those for you. Run a dynamic one with `/opt/prebuilt/run-with-libs /opt/prebuilt/bin/myprog`. If `user/prebuilt/lib/ld-linux-x86-64.so.2` is present, that wrapper uses it.
 
 The startup list is copied into the initramfs. The root filesystem is RAM-only. A FAT partition you can edit without rebuilding fits a later USB image, not this CD.
+
+## Wi-Fi
+
+Wired DHCP runs first. Wi-Fi is used only when no wired interface gets a lease. Copy the example, edit it, and rebuild:
+
+```bash
+cp config/wifi.conf.example config/wifi.conf
+# edit config/wifi.conf
+./build-iso.sh
+```
+
+`config/wifi.conf` is gitignored. Do not commit it. The networks are tried in the order listed; the first is preferred. An `ssid` or `psk` line takes the rest of the line as the value, so spaces and characters such as `^` are literal. The build runs `wpa_passphrase` and stores only the PSK hash. It does not print the passphrase. If `config/wifi.conf` is absent, the build still works and Wi-Fi is skipped. `wpasupplicant` is required only in that case (`sudo apt install wpasupplicant`). `iw` is optional.
+
+The image packs the laptop Wi-Fi drivers this kernel actually has (`iwlwifi`, `ath9k`, `ath10k`, `ath11k`, PCIe `rtw88`/`rtw89`, `brcmfmac`, PCIe `mt76`) and the firmware those modules name. For Intel, the newest `iwlwifi-*.ucode` for each device family is packed, plus the `pnvm` files, not every older API blob. From the shell, `si-netinfo` lists interfaces, PCI network devices (including ones with no driver), rfkill, and firmware messages. Boot also prints PCI network devices that have no driver bound.
+
+QEMU has no real Wi-Fi. A wired `./run-qemu.sh` boot does not exercise association.
 
 ## Boot it in QEMU
 
