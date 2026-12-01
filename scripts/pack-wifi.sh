@@ -308,10 +308,26 @@ wifi_emit_network() {
 		wifi_die "wpa_passphrase failed for SSID '$ssid'"
 	fi
 	# Drop the plaintext #psk= comment and any "reading passphrase" note.
-	printf '%s\n' "$block" | awk -v p="$prio" '
+	# WPA2 first, plus SHA256 and SAE when this wpa_supplicant has them.
+	# ieee80211w=1 is optional PMF, so a plain WPA2-PSK AP can still connect.
+	key_mgmt="WPA-PSK WPA-PSK-SHA256"
+	# grep -q closes the pipe early; without this, pipefail treats that as failure.
+	set +o pipefail
+	if strings "$(command -v wpa_supplicant)" | grep -q 'SAE: '; then
+		key_mgmt="$key_mgmt SAE"
+	fi
+	set -o pipefail
+	printf '%s\n' "$block" | awk -v p="$prio" -v km="$key_mgmt" '
 		/^#/ { next }
 		/#psk=/ { next }
-		/^}/ { print "\tpriority=" p }
+		/^}/ {
+			print "\tkey_mgmt=" km
+			print "\tproto=RSN WPA"
+			print "\tieee80211w=1"
+			print "\tpriority=" p
+			print
+			next
+		}
 		{ print }
 	' >> "$WIFI_CONF"
 	echo "build-iso.sh: Wi-Fi network: $ssid"
@@ -321,9 +337,11 @@ wifi_write_supplicant_conf() {
 	local line key rest in=0 ssid="" psk="" open=0 count=0 prio=1000
 	WIFI_CONF="$ROOTFS/etc/si-booter/wpa_supplicant.conf"
 	mkdir -p "$(dirname "$WIFI_CONF")"
-	cat > "$WIFI_CONF" <<'EOF'
+	cat > "$WIFI_CONF" <<EOF
 ctrl_interface=/run/wpa_supplicant
 update_config=0
+country=${WIFI_COUNTRY:-US}
+ap_scan=1
 EOF
 	chmod 600 "$WIFI_CONF"
 	while IFS= read -r line || [ -n "$line" ]; do
@@ -374,6 +392,36 @@ EOF
 	[ "$in" = 0 ] || wifi_die "config/wifi.conf has a network block with no end"
 	[ "$count" -gt 0 ] || wifi_die "config/wifi.conf has no network blocks"
 	echo "build-iso.sh: Wi-Fi: $count network(s) baked in (passphrases not printed)"
+}
+
+# Killer 1435 is QCA6174. Pack both hardware revisions the driver asks for,
+# plus the signed regulatory database cfg80211 needs for country=US.
+wifi_copy_extra_firmware() {
+	local name missing=0
+	for name in \
+		ath10k/QCA6174/hw3.0/firmware-6.bin \
+		ath10k/QCA6174/hw3.0/board-2.bin \
+		ath10k/QCA6174/hw3.0/board.bin \
+		ath10k/QCA6174/hw2.1/firmware-5.bin \
+		ath10k/QCA6174/hw2.1/firmware-6.bin \
+		ath10k/QCA6174/hw2.1/board-2.bin \
+		ath10k/QCA6174/hw2.1/board.bin \
+		regulatory.db \
+		regulatory.db.p7s
+	do
+		if ! copy_firmware_name "$name"; then
+			case "$name" in
+			ath10k/QCA6174/hw2.1/firmware-6.bin) ;;
+			*)
+				echo "build-iso.sh: firmware not on this machine: $name" >&2
+				missing=1
+				;;
+			esac
+		fi
+	done
+	if [ "$missing" = 1 ]; then
+		echo "build-iso.sh: Wi-Fi may fail on a card whose firmware file was missing above." >&2
+	fi
 }
 
 wifi_install_userspace() {

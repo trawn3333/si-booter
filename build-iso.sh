@@ -7,7 +7,9 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$ROOT"
 
 # Same line the BIOS menu and the UEFI GRUB menu pass to the kernel.
-KERNEL_APPEND="console=tty0 console=ttyS0,115200"
+# loglevel=3 and quiet keep ath10k/firmware chatter off the console.
+# si.nowifi and si.wifidebug are added by the boot-menu entries.
+KERNEL_APPEND="loglevel=3 quiet console=tty0 console=ttyS0,115200"
 
 usage() {
 	cat <<EOF
@@ -149,6 +151,7 @@ sanitize_cwd_path CPATH
 unset SHELL
 unset DNS
 unset BOOT_MODE
+unset WIFI_COUNTRY
 # shellcheck disable=SC1091
 . "$ROOT/config/si-booter.conf"
 : "${HOSTNAME:=si-booter}"
@@ -157,6 +160,15 @@ unset BOOT_MODE
 : "${STARTUP:=config/startup.conf}"
 : "${SHELL:=yes}"
 : "${DNS:=8.8.8.8}"
+: "${WIFI_COUNTRY:=US}"
+WIFI_COUNTRY=$(printf '%s' "$WIFI_COUNTRY" | tr '[:lower:]' '[:upper:]')
+case "$WIFI_COUNTRY" in
+[A-Z][A-Z]) ;;
+*)
+	echo "build-iso.sh: WIFI_COUNTRY must be two letters (got: $WIFI_COUNTRY); using US." >&2
+	WIFI_COUNTRY=US
+	;;
+esac
 if [ -n "$BOOT_FLAG" ]; then
 	BOOT_MODE=$BOOT_FLAG
 elif [ -z "${BOOT_MODE:-}" ]; then
@@ -273,6 +285,7 @@ DHCP_RETRIES=$DHCP_RETRIES
 DHCP_TIMEOUT=$DHCP_TIMEOUT
 SHELL=$SHELL
 DNS='$DNS'
+WIFI_COUNTRY='$WIFI_COUNTRY'
 EOF
 
 # Ethernet drivers to load, plus whatever they depend on.
@@ -357,6 +370,7 @@ done
 if [ -n "${SEEN[iwlwifi]+x}" ]; then
 	wifi_copy_iwlwifi_firmware
 fi
+wifi_copy_extra_firmware
 if [ "$FW_BYTES" -gt 0 ]; then
 	echo "build-iso.sh: firmware packed: $((FW_BYTES / 1024 / 1024)) MB"
 fi
@@ -505,15 +519,34 @@ if [ "$want_bios" = 1 ]; then
 	fi
 	cp "$ISOLINUX_BIN" "$ISO_ROOT/isolinux/isolinux.bin"
 	cp "$LDLINUX" "$ISO_ROOT/isolinux/ldlinux.c32"
+	for extra in menu.c32 libutil.c32 libcom32.c32; do
+		if [ -f "/usr/lib/syslinux/modules/bios/$extra" ]; then
+			cp "/usr/lib/syslinux/modules/bios/$extra" "$ISO_ROOT/isolinux/$extra"
+		fi
+	done
 	chmod u+w "$ISO_ROOT/isolinux/isolinux.bin"
 	cat > "$ISO_ROOT/isolinux/isolinux.cfg" <<EOF
 serial 0 115200
+console 0
 default si-booter
-timeout 10
+timeout 100
+ui menu.c32
+menu title si-booter
 label si-booter
+	menu label si-booter
 	kernel /boot/vmlinuz
 	initrd /boot/initrd.gz
 	append ${KERNEL_APPEND}
+label nowifi
+	menu label si-booter (no Wi-Fi)
+	kernel /boot/vmlinuz
+	initrd /boot/initrd.gz
+	append ${KERNEL_APPEND} si.nowifi
+label wifidebug
+	menu label si-booter (Wi-Fi debug)
+	kernel /boot/vmlinuz
+	initrd /boot/initrd.gz
+	append ${KERNEL_APPEND} si.wifidebug
 EOF
 fi
 
@@ -533,11 +566,19 @@ if [ "$want_uefi" = 1 ]; then
 serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input console serial
 terminal_output console serial
-set timeout=1
+set timeout=10
 set default=0
 search --file --set=root /boot/vmlinuz
 menuentry "si-booter" {
 	linux /boot/vmlinuz ${KERNEL_APPEND}
+	initrd /boot/initrd.gz
+}
+menuentry "si-booter (no Wi-Fi)" {
+	linux /boot/vmlinuz ${KERNEL_APPEND} si.nowifi
+	initrd /boot/initrd.gz
+}
+menuentry "si-booter (Wi-Fi debug)" {
+	linux /boot/vmlinuz ${KERNEL_APPEND} si.wifidebug
 	initrd /boot/initrd.gz
 }
 EOF

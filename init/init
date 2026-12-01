@@ -6,6 +6,8 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/prebuilt/bin
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+# Keep driver chatter off the console. The ring buffer is still readable with dmesg.
+dmesg -n 1 2>/dev/null || true
 mkdir -p /dev /dev/pts /run /tmp /proc /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mkdir -p /dev/pts
@@ -148,6 +150,20 @@ if [ "$wired_seen" = 0 ]; then
 	echo "si-booter: DHCP failed"
 	echo "  reason: no ethernet interface found"
 fi
+
+WIFI_MODE=normal
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	si.nowifi) WIFI_MODE=off ;;
+	si.wifidebug) WIFI_MODE=debug ;;
+	esac
+done
+# si.nowifi wins if both were passed.
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	si.nowifi) WIFI_MODE=off ;;
+	esac
+done
 
 if [ "$wired_ok" = 1 ]; then
 	if [ -f /etc/si-booter/wpa_supplicant.conf ]; then
