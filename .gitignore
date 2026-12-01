@@ -2,3 +2,5 @@ build/
 dist/
 *.iso
 config/wifi.conf
+config/startup.conf
+user/prebuilt/bin/xmrig
